@@ -28,18 +28,4 @@ public class PlayerStats : ScriptableObject
     [Header("━━  Health  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")]
     [Tooltip("Maximum health points.")]
     public float maxHealth = 100f;
-
-    [Header("━━  Melee Combat  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━")]
-    [Tooltip("Base damage dealt per hit.")]
-    public float attackDamage = 25f;
-
-    [Tooltip("Cooldown after a full combo ends before a new one can begin.")]
-    public float attackCooldown = 0.35f;
-
-    [Tooltip("Time window after an attack finishes to continue the combo.")]
-    public float comboWindowDuration = 0.55f;
-
-    [Tooltip("Maximum number of hits in a single combo chain.")]
-    [Range(1, 6)]
-    public int maxComboCount = 3;
 }

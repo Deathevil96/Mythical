@@ -1,0 +1,36 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6c8ad31584aceb849b16f32c806e019a, type: 3}
+  m_Name: Vajra
+  m_EditorClassIdentifier: Assembly-CSharp::AstraData
+  astraName: Vajra
+  patronGod: Indra
+  playstyleDescription: Fast gauntlet/mace combo, chain-lightning special, highest
+    mobility.
+  attackDurations:
+  - 0.6
+  - 0.933
+  - 1.067
+  hitboxStartTimes:
+  - 0.15
+  - 0.25
+  - 0.3
+  hitboxEndTimes:
+  - 0.35
+  - 0.55
+  - 0.65
+  attackDamage: 18
+  attackCooldown: 0.25
+  maxComboCount: 3
+  castDamage: 15
+  castCooldown: 3
+  aveshaDescription: 

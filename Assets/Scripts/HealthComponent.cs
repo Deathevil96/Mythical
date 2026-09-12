@@ -51,6 +51,10 @@ public class HealthComponent : MonoBehaviour
         currentHealth = max;
         isDead        = false;
         isInvincible  = false;
+
+        // Must fire — otherwise a HUD that subscribed before this runs never
+        // learns the real values and sits on 0/0 until the first damage tick.
+        OnHealthChanged?.Invoke(currentHealth, maxHealth);
     }
 
     /// <summary>Deal damage. Respects invincibility and death state.</summary>

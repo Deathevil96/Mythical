@@ -1,67 +1,72 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.Events;
 
 /// <summary>
-/// Manages the melee combo chain.
+/// Manages the melee combo chain, driven entirely by whichever AstraData is
+/// currently equipped — this script never branches on which weapon it is.
 ///
 /// HOW IT WORKS:
-///   - Each attack in the chain has its own duration, hitbox-on time, and hitbox-off time.
+///   - Each attack in the chain has its own duration, hitbox-on time, and hitbox-off
+///     time, all read from the equipped AstraData.
 ///   - Pressing attack DURING a swing queues the next combo hit.
 ///   - After the final combo hit, there's a short cooldown before a new chain can start.
 ///
 /// DESIGNER WORKFLOW:
-///   1. Adjust maxComboCount in PlayerStats (1–6).
-///   2. Expand the three arrays below to match (index 0 = first hit, index 1 = second, etc.)
-///   3. Tune hitboxStartTimes / hitboxEndTimes to sync with your animation frames.
+///   To tune a weapon, edit its AstraData asset — never this script.
+///   To add a weapon to the player's loadout, add its AstraData to availableAstras.
 ///
 /// SETUP:
 ///   - Attach to the player GameObject alongside PlayerController.
-///   - Assign the PlayerStats asset and the MeleeHitbox reference.
+///   - Assign the MeleeHitbox reference and at least one AstraData in availableAstras.
 /// </summary>
 public class PlayerCombat : MonoBehaviour
 {
     [Header("Configuration")]
-    [Tooltip("Assign the same PlayerStats used by PlayerController.")]
-    [SerializeField] private PlayerStats stats;
-
     [Tooltip("Drag the MeleeHitbox component (on the weapon child object) here.")]
     [SerializeField] private MeleeHitbox meleeHitbox;
 
-    [Header("Combo Attack Timing  (index = combo step)")]
-    [Tooltip("Total duration of each attack state in seconds.")]
-    [SerializeField] private float[] attackDurations    = { 0.35f, 0.35f, 0.55f };
+    [Header("Loadout")]
+    [Tooltip("Astras available to cycle through this run. Index 0 is equipped at start.")]
+    [SerializeField] private AstraData[] availableAstras;
 
-    [Tooltip("Time (seconds into the attack) when the hitbox turns ON.")]
-    [SerializeField] private float[] hitboxStartTimes   = { 0.10f, 0.10f, 0.15f };
-
-    [Tooltip("Time (seconds into the attack) when the hitbox turns OFF.")]
-    [SerializeField] private float[] hitboxEndTimes     = { 0.27f, 0.27f, 0.44f };
+    [Header("Events")]
+    [Tooltip("Fired whenever the equipped Astra changes — HUD listens here instead of polling.")]
+    public UnityEvent<AstraData> OnAstraChanged;
 
     // ── State ────────────────────────────────────────────────────────────────
-    private int  comboStep     = 0;
-    private bool isAttacking   = false;
-    private bool comboQueued   = false;
-    private bool isOnCooldown  = false;
+    private AstraData equippedAstra;
+    private int  astraIndex   = 0;
+    private int  comboStep    = 0;
+    private bool isAttacking  = false;
+    private bool comboQueued  = false;
+    private bool isOnCooldown = false;
 
     private Coroutine attackCoroutine;
     private Coroutine cooldownCoroutine;
 
     // ── Cached Components ────────────────────────────────────────────────────
-    private PlayerAnimator playerAnimator;
+    private PlayerAnimator  playerAnimator;
     private HealthComponent healthComponent;
+    private BoonManager     boons;           // Optional — combat works without it
 
     // ── Public State ─────────────────────────────────────────────────────────
-    public bool IsAttacking      => isAttacking;
-    public int  CurrentComboStep => comboStep;
+    public bool      IsAttacking      => isAttacking;
+    public int       CurrentComboStep => comboStep;
+    public AstraData EquippedAstra    => equippedAstra;
 
     // ────────────────────────────────────────────────────────────────────────
     private void Awake()
     {
         playerAnimator  = GetComponent<PlayerAnimator>();
         healthComponent = GetComponent<HealthComponent>();
+        boons           = GetComponent<BoonManager>();
 
-        // Validate array sizes against maxComboCount for designer safety
-        ValidateArrayLengths();
+        if (availableAstras != null && availableAstras.Length > 0)
+            EquipAstra(availableAstras[0]);
+        else
+            Debug.LogError($"[PlayerCombat] No AstraData assigned on {name}. Assign at least one in availableAstras.", this);
+
         meleeHitbox?.DeactivateHitbox();
     }
 
@@ -70,18 +75,49 @@ public class PlayerCombat : MonoBehaviour
     /// <summary>Request an attack. Queues combo continuation if mid-swing.</summary>
     public void TryAttack()
     {
+        if (equippedAstra == null) return;
         if (healthComponent != null && healthComponent.IsDead) return;
         if (isOnCooldown) return;
 
         if (isAttacking)
         {
             // Buffer the next hit if there are more combo steps available
-            if (comboStep < stats.maxComboCount - 1)
+            if (comboStep < equippedAstra.maxComboCount - 1)
                 comboQueued = true;
             return;
         }
 
         BeginAttack();
+    }
+
+    /// <summary>Cycles to the next Astra in availableAstras (called on the AstraSwap input).</summary>
+    public void CycleAstra()
+    {
+        if (availableAstras == null || availableAstras.Length <= 1) return;
+        if (isAttacking) return; // don't swap mid-swing
+
+        astraIndex = (astraIndex + 1) % availableAstras.Length;
+        EquipAstra(availableAstras[astraIndex]);
+    }
+
+    /// <summary>Equips a specific Astra directly and resets combo/attack state.</summary>
+    public void EquipAstra(AstraData astra)
+    {
+        if (astra == null) return;
+
+        equippedAstra = astra;
+        comboStep     = 0;
+        comboQueued   = false;
+
+        if (attackCoroutine != null)   { StopCoroutine(attackCoroutine);   attackCoroutine = null; }
+        if (cooldownCoroutine != null) { StopCoroutine(cooldownCoroutine); cooldownCoroutine = null; }
+        isAttacking  = false;
+        isOnCooldown = false;
+        meleeHitbox?.DeactivateHitbox();
+
+        ValidateArrayLengths();
+        OnAstraChanged?.Invoke(equippedAstra);
+        DebugActionFeed.Log($"Astra swapped -> {equippedAstra.astraName} ({equippedAstra.patronGod})");
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────
@@ -99,7 +135,9 @@ public class PlayerCombat : MonoBehaviour
         isAttacking = true;
         comboQueued = false;
 
-        int step = Mathf.Clamp(comboStep, 0, attackDurations.Length - 1);
+        int step = Mathf.Clamp(comboStep, 0, equippedAstra.attackDurations.Length - 1);
+
+        DebugActionFeed.Log($"Attack (combo {step + 1}/{equippedAstra.maxComboCount}) — {equippedAstra.astraName}");
 
         // Notify animator which combo step this is
         playerAnimator?.PlayAttack(step);
@@ -111,7 +149,7 @@ public class PlayerCombat : MonoBehaviour
 
         // ── Decide what happens next ──────────────────────────────────────────
 
-        bool hasMoreComboSteps = comboStep < stats.maxComboCount - 1;
+        bool hasMoreComboSteps = comboStep < equippedAstra.maxComboCount - 1;
 
         if (comboQueued && hasMoreComboSteps)
         {
@@ -130,9 +168,9 @@ public class PlayerCombat : MonoBehaviour
     private IEnumerator HitboxRoutine(int step)
     {
         float elapsed   = 0f;
-        float duration  = attackDurations[step];
-        float hitStart  = hitboxStartTimes[step];
-        float hitEnd    = hitboxEndTimes[step];
+        float duration  = equippedAstra.attackDurations[step];
+        float hitStart  = equippedAstra.hitboxStartTimes[step];
+        float hitEnd    = equippedAstra.hitboxEndTimes[step];
         bool  hitboxOn  = false;
 
         while (elapsed < duration)
@@ -142,7 +180,11 @@ public class PlayerCombat : MonoBehaviour
             // Frame-precise hitbox activation
             if (!hitboxOn && elapsed >= hitStart)
             {
-                meleeHitbox?.ActivateHitbox(stats.attackDamage);
+                float damage = boons != null
+                    ? boons.Apply(BoonStat.AttackDamage, equippedAstra.attackDamage)
+                    : equippedAstra.attackDamage;
+
+                meleeHitbox?.ActivateHitbox(damage);
                 hitboxOn = true;
             }
 
@@ -162,7 +204,7 @@ public class PlayerCombat : MonoBehaviour
     private IEnumerator AttackCooldownRoutine()
     {
         isOnCooldown = true;
-        yield return new WaitForSeconds(stats.attackCooldown);
+        yield return new WaitForSeconds(equippedAstra.attackCooldown);
         isOnCooldown = false;
     }
 
@@ -170,16 +212,16 @@ public class PlayerCombat : MonoBehaviour
 
     private void ValidateArrayLengths()
     {
-        if (stats == null) return;
+        if (equippedAstra == null) return;
 
-        int expected = stats.maxComboCount;
-        if (attackDurations.Length  < expected ||
-            hitboxStartTimes.Length < expected ||
-            hitboxEndTimes.Length   < expected)
+        int expected = equippedAstra.maxComboCount;
+        if (equippedAstra.attackDurations.Length  < expected ||
+            equippedAstra.hitboxStartTimes.Length < expected ||
+            equippedAstra.hitboxEndTimes.Length   < expected)
         {
             Debug.LogWarning(
-                $"[PlayerCombat] Array lengths on {name} don't match maxComboCount ({expected}). " +
-                "Please expand attackDurations, hitboxStartTimes, and hitboxEndTimes in the Inspector.",
+                $"[PlayerCombat] {equippedAstra.astraName}'s timing arrays don't match its maxComboCount ({expected}). " +
+                "Expand attackDurations, hitboxStartTimes, and hitboxEndTimes on that AstraData asset.",
                 this);
         }
     }

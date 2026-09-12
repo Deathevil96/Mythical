@@ -1,5 +1,4 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 /// <summary>
 /// Orchestrates player movement and facing.
@@ -38,6 +37,8 @@ public class PlayerController : MonoBehaviour
     private DashAbility         dashAbility;
     private PlayerCombat        playerCombat;
     private PlayerAnimator      playerAnimator;
+    private DivineCastAbility   divineCastAbility;
+    private BoonManager         boons;                // Optional
 
     // ── State ────────────────────────────────────────────────────────────────
     private Vector3 verticalVelocity;       // Gravity accumulator
@@ -54,9 +55,11 @@ public class PlayerController : MonoBehaviour
         characterController = GetComponent<CharacterController>();
         inputHandler        = GetComponent<PlayerInputHandler>();
         healthComponent     = GetComponent<HealthComponent>();
-        dashAbility         = GetComponent<DashAbility>();    // Optional
-        playerCombat        = GetComponent<PlayerCombat>();    // Optional
-        playerAnimator      = GetComponent<PlayerAnimator>(); // Optional
+        dashAbility         = GetComponent<DashAbility>();        // Optional
+        playerCombat        = GetComponent<PlayerCombat>();       // Optional
+        playerAnimator      = GetComponent<PlayerAnimator>();     // Optional
+        divineCastAbility   = GetComponent<DivineCastAbility>();  // Optional
+        boons               = GetComponent<BoonManager>();        // Optional
 
         healthComponent.Initialize(stats.maxHealth);
 
@@ -101,7 +104,9 @@ public class PlayerController : MonoBehaviour
 
         ApplyGravity();
 
-        Vector3 totalMove = moveDir * stats.moveSpeed + verticalVelocity;
+        float moveSpeed = boons != null ? boons.Apply(BoonStat.MoveSpeed, stats.moveSpeed) : stats.moveSpeed;
+
+        Vector3 totalMove = moveDir * moveSpeed + verticalVelocity;
         characterController.Move(totalMove * Time.deltaTime);
     }
 
@@ -137,39 +142,57 @@ public class PlayerController : MonoBehaviour
 
         if (inputHandler.AttackPressed)
             HandleAttackPress();
+
+        if (inputHandler.AstraSwapPressed)
+            playerCombat?.CycleAstra();
+
+        if (inputHandler.CastPressed)
+            divineCastAbility?.TryCast();
     }
 
     /// <summary>
-    /// On attack press: raycast from mouse to ground, aim the character there,
-    /// then trigger the combo. The character rotates toward the click point.
+    /// On attack press: aim the character at the Aim input, then trigger the combo.
+    /// Aim is a screen point on KeyboardMouse (raycast to the ground) or a stick
+    /// direction on Gamepad (used directly) — PlayerInputHandler stays device-agnostic,
+    /// this is the one place that branches on which kind of value Aim currently holds.
     /// </summary>
     private void HandleAttackPress()
     {
         if (playerCombat == null) return;
 
-        // Read mouse screen position via the new Input System
-        Mouse mouse = Mouse.current;
-        if (mouse == null) return;
-
-        Vector2 mouseScreenPos = mouse.position.ReadValue();
-        Ray     ray            = Camera.main.ScreenPointToRay(mouseScreenPos);
-
-        if (Physics.Raycast(ray, out RaycastHit hit, 200f, groundLayerMask))
+        Vector3? direction = ComputeAimDirection();
+        if (direction.HasValue)
         {
-            Vector3 lookTarget = hit.point;
-            lookTarget.y = transform.position.y; // Keep on horizontal plane
-
-            Vector3 direction = lookTarget - transform.position;
-            if (direction.sqrMagnitude > 0.01f)
-            {
-                // Update the facing target — character rotates to this over a few frames
-                targetRotation    = Quaternion.LookRotation(direction.normalized);
-                lastMoveDirection = direction.normalized;
-            }
+            // Update the facing target — character rotates to this over a few frames
+            targetRotation    = Quaternion.LookRotation(direction.Value);
+            lastMoveDirection = direction.Value;
         }
 
         // Trigger the actual attack (combo system handles the rest)
         playerCombat.TryAttack();
+    }
+
+    /// <summary>Resolves PlayerInputHandler's Aim value into a world-space facing direction, or null if it can't be resolved this frame.</summary>
+    private Vector3? ComputeAimDirection()
+    {
+        if (inputHandler.AimIsGamepad)
+        {
+            Vector2 stick = inputHandler.AimInput;
+            if (stick.sqrMagnitude < 0.01f) return null;
+            return new Vector3(stick.x, 0f, stick.y).normalized;
+        }
+
+        // KeyboardMouse: Aim is a screen position — raycast to the ground plane.
+        if (Camera.main == null) return null;
+
+        Ray ray = Camera.main.ScreenPointToRay(inputHandler.AimInput);
+        if (!Physics.Raycast(ray, out RaycastHit hit, 200f, groundLayerMask)) return null;
+
+        Vector3 lookTarget = hit.point;
+        lookTarget.y = transform.position.y; // Keep on horizontal plane
+
+        Vector3 direction = lookTarget - transform.position;
+        return direction.sqrMagnitude > 0.01f ? direction.normalized : (Vector3?)null;
     }
 
     // ── Public API (called by DashAbility) ───────────────────────────────────

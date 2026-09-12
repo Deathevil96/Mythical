@@ -1,22 +1,20 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 /// <summary>
-/// Smooth top-down camera that follows the player with a slight angle,
-/// matching the Hades isometric-ish perspective.
-///
-/// Features:
-///   - Configurable pitch angle (35–50° for a Hades look)
-///   - Smooth follow with SmoothDamp
-///   - Subtle mouse-influenced offset (camera leans toward cursor, like Hades)
-///   - Gizmo visualization in Scene view
+/// Fixed-angle follow camera — not player-rotated, hybrid top-down/isometric
+/// (the Hades/Diablo approach, GDD §4). A real Perspective camera at a narrow
+/// FOV kept high and back, rather than a true top-down 90° or Orthographic view.
+/// Yaw is fixed: screen-space "up" always maps to the same world direction
+/// regardless of player facing.
 ///
 /// SETUP:
-///   1. Create a new Camera GameObject (or use Main Camera).
-///   2. Attach this script.
-///   3. Drag the Player transform into the Target field.
-///   4. Set Camera Angle X to ~40 for a Hades feel.
-///   5. Adjust Camera Distance and Height Offset to frame your scene.
+///   1. Attach to Main Camera (tag = MainCamera).
+///   2. Drag the Player transform into Target.
+///   3. Set Ground Layer Mask so cursor look-ahead can raycast the floor.
+///   4. Defaults match the GDD-confirmed look: 55° pitch, 30° FOV.
 /// </summary>
+[RequireComponent(typeof(Camera))]
 public class CameraController : MonoBehaviour
 {
     [Header("Target")]
@@ -24,36 +22,57 @@ public class CameraController : MonoBehaviour
     [SerializeField] private Transform target;
 
     [Header("Position")]
-    [Tooltip("Vertical tilt of the camera in degrees. 90 = straight down; ~40 = Hades-style.")]
-    [SerializeField] private float cameraAngleX = 42f;
+    [Tooltip("Fixed vertical tilt in degrees. Calibrated against reference Hades screenshots — 55 (the original GDD number) read too steep/foreshortened in practice.")]
+    [SerializeField] private float cameraAngleX = 36f;
 
-    [Tooltip("Distance from the target along the angled axis.")]
-    [SerializeField] private float cameraDistance = 14f;
+    [Tooltip("Distance from the target along the angled axis. Zoomed out from the original 14 to match Hades' wider room framing.")]
+    [SerializeField] private float cameraDistance = 22f;
 
     [Tooltip("Additional upward offset applied to the look-at target point.")]
     [SerializeField] private float heightOffset = 1.5f;
+
+    [Header("Lens")]
+    [Tooltip("Narrow FOV keeps the perspective camera close to orthographic while keeping depth/shadows/parallax.")]
+    [SerializeField] private float fieldOfView = 28f;
 
     [Header("Smoothing")]
     [Tooltip("How quickly the camera catches up to the player. Lower = snappier.")]
     [SerializeField] private float smoothTime = 0.12f;
 
-    [Header("Mouse Influence (Hades-style cursor lean)")]
-    [Tooltip("How much the camera shifts toward the mouse cursor. 0 = disabled.")]
-    [SerializeField, Range(0f, 3f)] private float mouseInfluenceStrength = 1.5f;
+    [Header("Cursor Look-Ahead")]
+    [Tooltip("Ground layer for the cursor raycast (same convention as PlayerController's click-to-aim).")]
+    [SerializeField] private LayerMask groundLayerMask;
 
-    [Tooltip("How smoothly the mouse influence blends in.")]
-    [SerializeField] private float mouseInfluenceDamp = 0.2f;
+    [Tooltip("Fraction of the distance toward the mouse's world point the camera leads by. GDD default: 0.15-0.2.")]
+    [SerializeField, Range(0f, 1f)] private float lookAheadRatio = 0.18f;
+
+    [Tooltip("How smoothly the look-ahead offset blends in.")]
+    [SerializeField] private float lookAheadDamp = 0.2f;
+
+    [Header("Room Bounds (assigned per-room by the level generator; optional)")]
+    [Tooltip("When enabled, the camera's focus point is clamped inside roomBounds so the arena edge is never visible past the playable space.")]
+    [SerializeField] private bool useRoomBounds;
+    [SerializeField] private Bounds roomBounds;
+
+    [Header("Boss Zoom Override")]
+    [Tooltip("Wider framing used for full-arena visibility during a boss fight (EnterBossZoom / ExitBossZoom).")]
+    [SerializeField] private float bossZoomDistance = 20f;
+    [SerializeField] private float bossZoomFOV = 40f;
+    [SerializeField] private float bossZoomTransitionTime = 0.6f;
 
     // ── Internal State ───────────────────────────────────────────────────────
-    private Vector3 followVelocity      = Vector3.zero;
-    private Vector3 mouseOffset         = Vector3.zero;
-    private Vector3 mouseOffsetVelocity = Vector3.zero;
+    private Vector3 followVelocity;
+    private Vector3 lookAheadOffset;
+    private Vector3 lookAheadVelocity;
+    private float   fovVelocity;
+    private bool    bossZoomActive;
     private Camera  cam;
 
     // ────────────────────────────────────────────────────────────────────────
     private void Awake()
     {
         cam = GetComponent<Camera>();
+        cam.fieldOfView = fieldOfView;
     }
 
     /// <summary>Always run camera logic in LateUpdate so it reads final player position.</summary>
@@ -61,16 +80,24 @@ public class CameraController : MonoBehaviour
     {
         if (target == null) return;
 
-        UpdateMouseOffset();
+        UpdateLookAhead();
         FollowTarget();
+        UpdateLens();
     }
 
     // ── Camera Logic ─────────────────────────────────────────────────────────
 
     private void FollowTarget()
     {
-        Vector3 desiredPosition = ComputeDesiredPosition(target.position);
-        desiredPosition += mouseOffset;
+        Vector3 focusPoint = target.position + lookAheadOffset;
+
+        if (useRoomBounds)
+        {
+            focusPoint.x = Mathf.Clamp(focusPoint.x, roomBounds.min.x, roomBounds.max.x);
+            focusPoint.z = Mathf.Clamp(focusPoint.z, roomBounds.min.z, roomBounds.max.z);
+        }
+
+        Vector3 desiredPosition = ComputeDesiredPosition(focusPoint);
 
         transform.position = Vector3.SmoothDamp(
             transform.position,
@@ -78,44 +105,64 @@ public class CameraController : MonoBehaviour
             ref followVelocity,
             smoothTime);
 
-        // Always look at the player (with height offset for better framing)
-        transform.LookAt(target.position + Vector3.up * heightOffset);
+        transform.LookAt(focusPoint + Vector3.up * heightOffset);
     }
 
-    /// <summary>Calculate where the camera should sit relative to the target.</summary>
-    private Vector3 ComputeDesiredPosition(Vector3 targetPosition)
+    /// <summary>Calculate where the camera should sit relative to the focus point. Yaw is always fixed.</summary>
+    private Vector3 ComputeDesiredPosition(Vector3 focusPoint)
     {
-        float rad = cameraAngleX * Mathf.Deg2Rad;
+        float rad      = cameraAngleX * Mathf.Deg2Rad;
+        float distance = bossZoomActive ? bossZoomDistance : cameraDistance;
 
-        // Y component from the angle, Z component (backward) from cosine
-        float yOffset = cameraDistance * Mathf.Sin(rad) + heightOffset;
-        float zOffset = -cameraDistance * Mathf.Cos(rad);
+        float yOffset = distance * Mathf.Sin(rad) + heightOffset;
+        float zOffset = -distance * Mathf.Cos(rad);
 
-        return targetPosition + new Vector3(0f, yOffset, zOffset);
+        return focusPoint + new Vector3(0f, yOffset, zOffset);
     }
 
-    /// <summary>Smoothly shift the camera toward the mouse cursor (Hades effect).</summary>
-    private void UpdateMouseOffset()
+    /// <summary>Lead the framing toward the mouse's world point on the ground, by lookAheadRatio of the distance.</summary>
+    private void UpdateLookAhead()
     {
-        if (mouseInfluenceStrength <= 0f)
+        Vector3 targetOffset = Vector3.zero;
+
+        Mouse mouse = Mouse.current;
+        if (mouse != null)
         {
-            mouseOffset = Vector3.zero;
-            return;
+            Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
+            if (Physics.Raycast(ray, out RaycastHit hit, 200f, groundLayerMask))
+            {
+                Vector3 toCursor = hit.point - target.position;
+                toCursor.y = 0f;
+                targetOffset = toCursor * lookAheadRatio;
+            }
         }
 
-        // Map mouse from screen-space [0,1] to world-space offset [-1,1]
-        Vector3 viewportPos = cam.ScreenToViewportPoint(Input.mousePosition);
-        float   mx          = (viewportPos.x - 0.5f) * 2f;
-        float   my          = (viewportPos.y - 0.5f) * 2f;
-
-        Vector3 targetOffset = new Vector3(mx, 0f, my) * mouseInfluenceStrength;
-
-        mouseOffset = Vector3.SmoothDamp(
-            mouseOffset,
-            targetOffset,
-            ref mouseOffsetVelocity,
-            mouseInfluenceDamp);
+        lookAheadOffset = Vector3.SmoothDamp(lookAheadOffset, targetOffset, ref lookAheadVelocity, lookAheadDamp);
     }
+
+    private void UpdateLens()
+    {
+        float targetFOV = bossZoomActive ? bossZoomFOV : fieldOfView;
+        cam.fieldOfView = Mathf.SmoothDamp(cam.fieldOfView, targetFOV, ref fovVelocity, bossZoomTransitionTime);
+    }
+
+    // ── Public API ───────────────────────────────────────────────────────────
+
+    /// <summary>Call when entering a boss arena — widens distance/FOV for full-arena visibility.</summary>
+    public void EnterBossZoom() => bossZoomActive = true;
+
+    /// <summary>Call when the boss fight ends — reverts to normal follow framing.</summary>
+    public void ExitBossZoom() => bossZoomActive = false;
+
+    /// <summary>Called by the room-graph generator when a room is entered.</summary>
+    public void SetRoomBounds(Bounds bounds)
+    {
+        roomBounds = bounds;
+        useRoomBounds = true;
+    }
+
+    /// <summary>Called when leaving a bounded room (e.g. back to an open hub area).</summary>
+    public void ClearRoomBounds() => useRoomBounds = false;
 
     // ── Editor Gizmos ────────────────────────────────────────────────────────
 #if UNITY_EDITOR
@@ -123,18 +170,21 @@ public class CameraController : MonoBehaviour
     {
         if (target == null) return;
 
-        // Draw line from camera to target
         Gizmos.color = Color.cyan;
         Gizmos.DrawLine(transform.position, target.position);
 
-        // Draw target point
         Gizmos.color = Color.yellow;
         Gizmos.DrawWireSphere(target.position + Vector3.up * heightOffset, 0.25f);
 
-        // Draw desired camera position in Edit mode
         Gizmos.color = new Color(0f, 1f, 1f, 0.4f);
         Vector3 desired = ComputeDesiredPosition(target.position);
         Gizmos.DrawWireSphere(desired, 0.3f);
+
+        if (useRoomBounds)
+        {
+            Gizmos.color = new Color(1f, 0f, 1f, 0.5f);
+            Gizmos.DrawWireCube(roomBounds.center, roomBounds.size);
+        }
     }
 #endif
 }

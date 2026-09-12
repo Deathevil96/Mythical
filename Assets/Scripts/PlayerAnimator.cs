@@ -24,6 +24,7 @@ public class PlayerAnimator : MonoBehaviour
     private static readonly int ComboHash    = Animator.StringToHash("ComboStep");
     private static readonly int DashHash     = Animator.StringToHash("Dash");
     private static readonly int IsDeadHash   = Animator.StringToHash("IsDead");
+    private static readonly int HitHash      = Animator.StringToHash("Hit");
 
     [Header("Locomotion Smoothing")]
     [Tooltip("Damp time for the Speed blend (lower = snappier transitions).")]
@@ -42,6 +43,18 @@ public class PlayerAnimator : MonoBehaviour
         playerController = GetComponent<PlayerController>();
         dashAbility      = GetComponent<DashAbility>();
         healthComponent  = GetComponent<HealthComponent>();
+
+        // React to health events directly — HealthComponent stays engine-agnostic,
+        // PlayerAnimator stays the single point of contact with the Animator.
+        healthComponent.OnDeath.AddListener(PlayDeath);
+        healthComponent.OnDamageTaken.AddListener(PlayHit);
+    }
+
+    private void OnDestroy()
+    {
+        if (healthComponent == null) return;
+        healthComponent.OnDeath.RemoveListener(PlayDeath);
+        healthComponent.OnDamageTaken.RemoveListener(PlayHit);
     }
 
     private void Update()
@@ -77,5 +90,12 @@ public class PlayerAnimator : MonoBehaviour
     public void PlayDeath()
     {
         animator.SetBool(IsDeadHash, true);
+    }
+
+    /// <summary>Trigger a brief hit-reaction flinch. Suppressed once dead.</summary>
+    public void PlayHit()
+    {
+        if (healthComponent != null && healthComponent.IsDead) return;
+        animator.SetTrigger(HitHash);
     }
 }

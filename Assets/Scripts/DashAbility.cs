@@ -19,14 +19,20 @@ public class DashAbility : MonoBehaviour
     private HealthComponent  healthComponent;
     private PlayerController playerController;
     private PlayerAnimator   playerAnimator;
+    private BoonManager      boons;           // Optional
 
     // ── State ────────────────────────────────────────────────────────────────
-    private bool isDashing;
-    private bool isOnCooldown;
+    private bool  isDashing;
+    private bool  isOnCooldown;
+    private float cooldownEndTime;
 
     // ── Public State ─────────────────────────────────────────────────────────
-    public bool IsDashing => isDashing;
-    public bool CanDash   => !isDashing && !isOnCooldown;
+    public bool  IsDashing => isDashing;
+    public bool  CanDash   => !isDashing && !isOnCooldown;
+
+    /// <summary>Seconds left before the dash is ready again. 0 when ready — drives the HUD's cooldown bar.</summary>
+    public float CooldownRemaining => Mathf.Max(0f, cooldownEndTime - Time.time);
+    public float CooldownDuration  => boons != null ? boons.Apply(BoonStat.DashCooldown, stats.dashCooldown) : stats.dashCooldown;
 
     // ────────────────────────────────────────────────────────────────────────
     private void Awake()
@@ -34,6 +40,7 @@ public class DashAbility : MonoBehaviour
         healthComponent  = GetComponent<HealthComponent>();
         playerController = GetComponent<PlayerController>();
         playerAnimator   = GetComponent<PlayerAnimator>();
+        boons            = GetComponent<BoonManager>();
     }
 
     // ── Public API ───────────────────────────────────────────────────────────
@@ -47,6 +54,7 @@ public class DashAbility : MonoBehaviour
         if (!CanDash) return;
         if (direction.sqrMagnitude < 0.01f) return;
 
+        DebugActionFeed.Log("Dash!");
         StartCoroutine(DashRoutine(direction.normalized));
     }
 
@@ -57,6 +65,7 @@ public class DashAbility : MonoBehaviour
         // ── 1. Enter Dash ────────────────────────────────────────────────────
         isDashing    = true;
         isOnCooldown = true;
+        cooldownEndTime = Time.time + CooldownDuration;
         healthComponent.SetInvincible(true);
         playerAnimator?.TriggerDash();
 
@@ -79,7 +88,11 @@ public class DashAbility : MonoBehaviour
         healthComponent.SetInvincible(false);
 
         // ── 4. Cooldown ──────────────────────────────────────────────────────
-        yield return new WaitForSeconds(stats.dashCooldown);
+        // Counts from dash start, not from here — otherwise the lockout is
+        // cooldown + i-frame time, and the HUD bar reads "ready" early.
+        while (Time.time < cooldownEndTime)
+            yield return null;
+
         isOnCooldown = false;
     }
 }
